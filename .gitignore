@@ -15,3 +15,5 @@ captures/
 *.a
 *.so
 *.zip
+signing/
+

@@ -165,8 +165,8 @@ fun PresetsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "• Real-time DSP synthesis engine by SBaGen (Jim Peters)\n" +
-                               "• Original Android port & AudioTrack integration (Nicolas George)\n" +
-                               "• Modernized Android & Clean Jetpack Compose Material 3 UI by Johnson Dcunha & AI Assistant\n" +
+                               "• Modernized Android & AudioTrack integration (Nicolas George)\n" +
+                               "• Clean Jetpack Compose Material 3 UI by Johnson Dcunha & AI Assistant\n" +
                                "• Released under GNU GPL v2",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
