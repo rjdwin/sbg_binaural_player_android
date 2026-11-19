@@ -10,6 +10,16 @@ add_library(
     sbagen.c
 )
 
+# High-performance DSP compiler optimizations across ARM64, ARMv7, x86, and x86_64
+target_compile_options(
+    sbagen
+    PRIVATE
+    -O3
+    -ffast-math
+    -funroll-loops
+    -fvisibility=hidden
+)
+
 if(ANDROID)
     find_library(
         log-lib
@@ -22,7 +32,7 @@ if(ANDROID)
         m
     )
 
-    # Enable 16 KB page alignment for Android 15+ compatibility
+    # Enable 16 KB page alignment for Android 15+ (API 35+) compatibility
     target_link_options(
         sbagen
         PRIVATE
