@@ -30,10 +30,9 @@ About and copyright
 Usage
 -----
 
-  It should be completely straightforward: install the application on the
-  device; put some binaural sequences on the storage space of the device as
-  files with the ".sbg" extension. Start the application, select the file in
-  the list, put the headphones and click on play.
+  Install the application, open an ".sbg" file using the Android document
+  picker, put on headphones, and tap play. The app generates audio from SBG
+  sequences; it is not an MP3 player.
 
 
 Technical details
@@ -58,9 +57,9 @@ Technical details
     This version of sbagen.c can probably be useful for applications in
     other embedded contexts.
 
-  Build and Makefile
+  Build
 
-    This project does not use the official Android build system and
-    directory layout. It rather uses a simple Makefile (with GNU
-    extensions). It can be used as an example on how to build an Android
-    application step by step.
+    Build from the repository root with Android Studio or `./gradlew
+    assembleDebug`. The app uses Android SDK Platform 37, NDK
+    27.2.12479018, and CMake 3.22.1. SBG files are opened with the Android
+    document picker.

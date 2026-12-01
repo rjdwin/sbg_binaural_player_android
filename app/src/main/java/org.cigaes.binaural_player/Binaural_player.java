@@ -20,9 +20,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Handler;
@@ -32,6 +36,9 @@ import android.os.RemoteException;
 
 public class Binaural_player extends Service implements Handler.Callback
 {
+    static final String NOTIFICATION_CHANNEL_ID = "sbg_playback";
+    static final int NOTIFICATION_ID = 1;
+
     int playing_time = -1;
     boolean playing_paused = false;
     String playing_sequence;
@@ -43,6 +50,19 @@ public class Binaural_player extends Service implements Handler.Callback
 
     final Messenger incoming_messenger = new Messenger(new Handler(this));
     final ArrayList<Messenger> clients = new ArrayList<Messenger>();
+
+    @Override
+    public void onCreate()
+    {
+	super.onCreate();
+	if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+	    NotificationChannel channel = new NotificationChannel(
+		NOTIFICATION_CHANNEL_ID, "SBG playback",
+		NotificationManager.IMPORTANCE_LOW);
+	    getSystemService(NotificationManager.class)
+		.createNotificationChannel(channel);
+	}
+    }
 
     @Override
     public IBinder onBind(Intent intent)
@@ -184,9 +204,9 @@ public class Binaural_player extends Service implements Handler.Callback
 	playing_paused = false;
 	decoder = new Binaural_decoder(incoming_messenger, seq);
 	decoder_thread = new Thread(decoder);
+	set_foreground();
 	decoder_thread.start();
 	client_send_status(null);
-	set_foreground();
     }
 
     void decoder_stop()
@@ -211,7 +231,10 @@ public class Binaural_player extends Service implements Handler.Callback
 	client_send_status(null);
 	if(decoder == null)
 	    return;
-	stopForeground(true);
+	if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+	    stopForeground(STOP_FOREGROUND_REMOVE);
+	else
+	    stopForeground(true);
 	while(true) {
 	    warn("reaping decoder");
 	    try {
@@ -240,22 +263,36 @@ public class Binaural_player extends Service implements Handler.Callback
     {
 	if(clients.size() == 0 && decoder == null) {
 	    stopSelf();
-	    System.exit(0);
 	}
     }
 
     void set_foreground()
     {
-	Notification notification = new Notification(R.drawable.icon,
-	    null, System.currentTimeMillis());
-	Intent intent = new Intent();
-	intent.addCategory(Intent.CATEGORY_DEFAULT);
-	intent.setAction(Intent.ACTION_VIEW);
-	intent.setType("application/x-sbagen-sequence");
-	PendingIntent pintent = PendingIntent.getActivity(this, 0, intent, 0);
-	notification.setLatestEventInfo(this, "Binaural player",
-	    null, pintent);
-	startForeground(1, notification);
+	Intent intent = new Intent(this, Binaural_player_GUI.class);
+	intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP |
+	    Intent.FLAG_ACTIVITY_SINGLE_TOP);
+	int pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+	if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+	    pendingIntentFlags |= PendingIntent.FLAG_IMMUTABLE;
+	PendingIntent contentIntent = PendingIntent.getActivity(this, 0,
+	    intent, pendingIntentFlags);
+
+	Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+	    ? new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+	    : new Notification.Builder(this);
+	Notification notification = builder
+	    .setSmallIcon(android.R.drawable.ic_media_play)
+	    .setContentTitle("Binaural player")
+	    .setContentText("Playing SBG sequence")
+	    .setContentIntent(contentIntent)
+	    .setOngoing(true)
+	    .build();
+
+	if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+	    startForeground(NOTIFICATION_ID, notification,
+		ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+	else
+	    startForeground(NOTIFICATION_ID, notification);
     }
 
     /*

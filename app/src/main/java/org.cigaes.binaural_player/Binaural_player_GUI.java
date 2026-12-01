@@ -15,15 +15,19 @@
 
 package org.cigaes.binaural_player;
 
-import java.io.File;
-import java.io.FileReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
-import android.app.TabActivity;
 import android.app.AlertDialog;
+import android.app.TabActivity;
+import android.database.Cursor;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Handler;
@@ -34,24 +38,24 @@ import android.content.Context;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.SharedPreferences;
-import android.graphics.drawable.Drawable;
+import android.provider.OpenableColumns;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.*;
 
 public class Binaural_player_GUI extends TabActivity
-    implements View.OnClickListener, CompoundButton.OnCheckedChangeListener,
-    Browser.File_click_listener, ServiceConnection, Handler.Callback
+    implements View.OnClickListener, Browser.File_click_listener,
+    ServiceConnection, Handler.Callback
 {
+    static final int REQUEST_OPEN_SBG = 1;
+
     /*
      * Global status
      */
 
-    SharedPreferences global_settings;
     int play_total_time;
     String play_total_time_s;
     boolean play_paused = false;
@@ -60,13 +64,11 @@ public class Binaural_player_GUI extends TabActivity
     public void onCreate(Bundle state)
     {
 	super.onCreate(state);
-	global_settings = getPreferences(Context.MODE_WORLD_READABLE);
 	user_interface_create();
 	player_service_connect();
-	String dir = state == null ? null : state.getString("dir");
-	if(dir == null)
-	    dir = global_settings.getString("default-dir", "/sdcard");
-	browser.chdir(dir);
+	Intent intent = getIntent();
+	if(Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null)
+	    sequence_info_load(intent.getData());
     }
 
     @Override
@@ -74,12 +76,6 @@ public class Binaural_player_GUI extends TabActivity
     {
 	super.onDestroy();
 	player_service_disconnect();
-    }
-
-    @Override
-    public void onSaveInstanceState(Bundle state)
-    {
-	state.putString("dir", browser.get_dir().getPath());
     }
 
     /*
@@ -93,10 +89,7 @@ public class Binaural_player_GUI extends TabActivity
 
     void player_service_connect()
     {
-	player_service_intent = new Intent();
-	player_service_intent.addCategory(Intent.CATEGORY_DEFAULT);
-	player_service_intent.setAction(Intent.ACTION_RUN);
-	player_service_intent.setType("application/x-sbagen-sequence");
+	player_service_intent = new Intent(this, Binaural_player.class);
 	startService(player_service_intent);
 	player_service_connecting = true;
 	bindService(player_service_intent, this, Context.BIND_AUTO_CREATE);
@@ -177,7 +170,6 @@ public class Binaural_player_GUI extends TabActivity
     TabHost tab_host;
     Browser browser;
 
-    File tab_seq_file_path;
     TextView tab_seq_file_name;
     TextView tab_seq_dir_name;
     TextView tab_seq_description;
@@ -195,13 +187,20 @@ public class Binaural_player_GUI extends TabActivity
     Button tab_play_button_pause;
     Button tab_play_button_stop;
 
-    MenuItem menu_item_default_dir;
     MenuItem menu_item_about;
     MenuItem menu_item_exit;
 
     void user_interface_create()
     {
 	tab_host = getTabHost();
+	if(Build.VERSION.SDK_INT >= 35) {
+	    tab_host.setOnApplyWindowInsetsListener((view, insets) -> {
+		Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+		view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+		return insets;
+	    });
+	    tab_host.requestApplyInsets();
+	}
 	LayoutInflater ifl = LayoutInflater.from(this);
 	ifl.inflate(R.layout.tab_sequence, tab_host.getTabContentView(), true);
 	ifl.inflate(R.layout.tab_edit, tab_host.getTabContentView(), true);
@@ -234,14 +233,14 @@ public class Binaural_player_GUI extends TabActivity
 
 	browser = new Browser(this);
 	browser.set_file_click_listener(this);
-	browser.set_glob(".*\\.sbg.*");
-
-	shell_script_view = new LinearLayout(this);
-	shell_script_view.setOrientation(LinearLayout.VERTICAL);
 
 	tab_host.addTab(tab_host.newTabSpec("Browser")
 		.setIndicator("Browser")
-		.setContent(browser));
+		.setContent(new TabHost.TabContentFactory() {
+		    public View createTabContent(String tag) {
+			return browser;
+		    }
+		}));
 	tab_host.addTab(tab_host.newTabSpec("Sequence")
 		.setIndicator("Sequence")
 		.setContent(R.id.tab_sequence));
@@ -251,19 +250,12 @@ public class Binaural_player_GUI extends TabActivity
 	tab_host.addTab(tab_host.newTabSpec("Play")
 		.setIndicator("Play")
 		.setContent(R.id.tab_play));
-	tab_host.addTab(tab_host.newTabSpec("Options")
-		.setIndicator("Options")
-		.setContent(new Tab_content_wrapper(shell_script_view)));
 	tab_host.setCurrentTabByTag("Browser");
-	shell_script_tab_view = tab_host.getTabWidget().getChildTabViewAt(4);
-	shell_script_tab_close();
     }
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu)
     {
-	menu_item_default_dir = menu.add("Set default dir");
-	menu_item_default_dir.setIcon(android.R.drawable.ic_menu_mylocation);
 	menu_item_about = menu.add("About");
 	menu_item_about.setIcon(android.R.drawable.ic_menu_info_details);
 	menu_item_exit = menu.add("Exit");
@@ -273,19 +265,11 @@ public class Binaural_player_GUI extends TabActivity
 
     public boolean onOptionsItemSelected(MenuItem item)
     {
-	if(item == menu_item_default_dir) {
-	    SharedPreferences.Editor editor = global_settings.edit();
-	    editor.putString("default-dir", browser.get_dir().getPath());
-	    editor.commit();
-	    Toast.makeText(this, "Default directory saved.", Toast.LENGTH_SHORT)
-		.show();
-	} else if(item == menu_item_about) {
+	if(item == menu_item_about) {
 	    about_dialog_show();
 	} else if(item == menu_item_exit) {
 	    on_click_stop_button();
 	    finish();
-	    player_service_disconnect();
-	    System.exit(0);
 	} else {
 	    warn("Unknown menu item selected: %s", item.getTitle());
 	}
@@ -293,9 +277,25 @@ public class Binaural_player_GUI extends TabActivity
     }
 
 
-    public void on_browser_file_click(File file)
+    public void on_browser_open()
     {
-	sequence_info_load(file);
+	Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+	intent.addCategory(Intent.CATEGORY_OPENABLE);
+	intent.setType("*/*");
+	try {
+	    startActivityForResult(intent, REQUEST_OPEN_SBG);
+	} catch(android.content.ActivityNotFoundException e) {
+	    error_dialog_show("No file picker is available:\n" + e);
+	}
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data)
+    {
+	super.onActivityResult(requestCode, resultCode, data);
+	if(requestCode == REQUEST_OPEN_SBG && resultCode == RESULT_OK &&
+	    data != null && data.getData() != null)
+	    sequence_info_load(data.getData());
     }
 
     public void onClick(View v) {
@@ -309,10 +309,6 @@ public class Binaural_player_GUI extends TabActivity
 	    on_click_pause_button();
 	} else if(v == tab_play_button_stop) {
 	    on_click_stop_button();
-	} else if(v == shell_script_button_play) {
-	    on_click_shell_script_play();
-	} else if(v == shell_script_button_close) {
-	    on_click_shell_script_close();
 	} else {
 	    warn("Unknown button.");
 	}
@@ -320,14 +316,7 @@ public class Binaural_player_GUI extends TabActivity
 
     void on_click_seq_play_button()
     {
-	String sequence = tab_seq_description.getText().toString();
-	if (tab_seq_file_path != null &&
-	    tab_seq_file_path.getName().endsWith(".sbgx") &&
-	    sequence.startsWith("#!/bin/sh\n")) {
-	    shell_script_play(tab_seq_file_path, null);
-	} else {
-	    play_sequence(sequence);
-	}
+	play_sequence(tab_seq_description.getText().toString());
     }
 
     void on_click_edit_edit_button()
@@ -404,19 +393,44 @@ public class Binaural_player_GUI extends TabActivity
 	tab_host.setCurrentTabByTag("Sequence");
     }
 
-    void sequence_info_load(File file)
+    void sequence_info_load(Uri uri)
     {
-	tab_seq_file_path = file;
-	tab_seq_file_name.setText(file.getName());
-	tab_seq_dir_name.setText(file.getParent());
+	String name;
+	try {
+	    name = get_file_name(uri);
+	} catch(SecurityException e) {
+	    error_dialog_show("Unable to read the selected file:\n" + e);
+	    return;
+	}
+	if(name == null || !name.toLowerCase(Locale.ROOT).endsWith(".sbg")) {
+	    error_dialog_show("Please select an .sbg sequence file.");
+	    return;
+	}
+	tab_seq_file_name.setText(name);
+	tab_seq_dir_name.setText("Selected from device storage");
 	String sequence;
 	try {
-	    sequence = read_file(file);
-	} catch (java.io.IOException e) {
+	    sequence = read_file(uri);
+	} catch(IOException | SecurityException e) {
 	    error_dialog_show("Error reading file:\n" + e);
 	    return;
 	}
 	sequence_set(sequence);
+    }
+
+    String get_file_name(Uri uri)
+    {
+	Cursor cursor = getContentResolver().query(uri,
+	    new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null);
+	if(cursor != null) {
+	    try {
+		if(cursor.moveToFirst())
+		    return cursor.getString(0);
+	    } finally {
+		cursor.close();
+	    }
+	}
+	return uri.getLastPathSegment();
     }
 
     void tab_play_set_sequence(String seq, int d)
@@ -455,156 +469,6 @@ public class Binaural_player_GUI extends TabActivity
     }
 
     /*
-     * Shell script
-     */
-
-    LinearLayout shell_script_view;
-    View shell_script_tab_view;
-    Button shell_script_button_close;
-    Button shell_script_button_play;
-    ToggleButton[][] shell_script_buttons;
-    File shell_script_file;
-    String[][] shell_script_options_vals;
-    String[] shell_script_options_val;
-
-    void shell_script_play(File file, String[] opts)
-    {
-	String filtered = null;
-	try {
-	    int nopts = opts == null ? 0 : opts.length;
-	    String cmd[] = new String[2 + nopts];
-	    cmd[0] = "/system/bin/sh";
-	    cmd[1] = file.getPath();
-	    for (int i = 0; i < nopts; i++)
-		cmd[i + 2] = opts[i];
-	    Process process = Runtime.getRuntime().exec(cmd);
-	    Reader r = new InputStreamReader(process.getInputStream());
-	    filtered = read_from_stream(r);
-	} catch (java.io.IOException e) {
-	    error_dialog_show("Error reading from script:\n" + e);
-	    return;
-	}
-
-	if (filtered.startsWith("sbg_script_options\n")) {
-	    String[] lines = filtered.substring(19).split("\n");
-	    shell_script_configure(file, lines);
-	} else if (filtered.startsWith("-SE\n")) {
-	    sequence_set(filtered);
-	} else {
-	    int l = filtered.length();
-	    error_dialog_show("Invalid script output:\n" +
-		(l > 400 ? filtered.substring(0, 400) : filtered));
-	}
-    }
-
-    void shell_script_configure(File file, String[] lines)
-    {
-	shell_script_view.removeAllViews();
-	LinearLayout subview = new LinearLayout(this);
-	subview.setOrientation(LinearLayout.VERTICAL);
-	LinearLayout.LayoutParams lparams = new LinearLayout.LayoutParams(
-	    ViewGroup.LayoutParams.WRAP_CONTENT,
-	    ViewGroup.LayoutParams.WRAP_CONTENT);
-	lparams.weight = 1;
-	subview.setLayoutParams(lparams);
-	shell_script_view.addView(subview);
-
-	shell_script_buttons = new ToggleButton[lines.length][];
-	shell_script_options_vals = new String[lines.length][];
-	shell_script_options_val = new String[lines.length];
-	for (int i = 0; i < lines.length; i++) {
-	    String line = lines[i];
-	    if (!line.startsWith("option "))
-		continue;
-	    String[] val = line.substring(7).split(" ");
-	    if (val.length < 2)
-		continue;
-
-	    TextView label = new TextView(this);
-	    label.setText(val[0]);
-	    subview.addView(label);
-
-	    int nb_vals = val.length - 1;
-	    LinearLayout row = null;
-	    shell_script_buttons[i] = new ToggleButton[nb_vals];
-	    shell_script_options_vals[i] = new String[nb_vals];
-	    ToggleButton def = null;
-	    for (int j = 0; j < nb_vals; j++) {
-		String text = val[j + 1];
-		if (j % 5 == 0) {
-		    row = new LinearLayout(this);
-		    row.setOrientation(LinearLayout.HORIZONTAL);
-		    subview.addView(row);
-		}
-		ToggleButton button = new ToggleButton(this);
-		if (def == null)
-		    def = button;
-		if (text.startsWith("*")) {
-		    def = button;
-		    text = text.substring(1);
-		}
-		row.addView(button);
-		button.setText(text);
-		button.setTextOn(text);
-		button.setTextOff(text);
-		int[] tag = { i, j };
-		button.setTag(tag);
-		shell_script_buttons[i][j] = button;
-		shell_script_options_vals[i][j] = text;
-		button.setOnCheckedChangeListener(this);
-	    }
-	    def.setChecked(true);
-	}
-
-	LinearLayout button_row = new LinearLayout(this);
-	button_row.setOrientation(LinearLayout.HORIZONTAL);
-	shell_script_view.addView(button_row);
-	shell_script_button_close = create_button(button_row, lparams, "×");
-	shell_script_button_play  = create_button(button_row, lparams, "▶");
-
-	shell_script_file = file;
-	shell_script_tab_view.setVisibility(View.VISIBLE);
-	tab_host.setCurrentTabByTag("Options");
-    }
-
-    public void onCheckedChanged(CompoundButton button, boolean checked)
-    {
-	if (!checked)
-	    return;
-	int[] tag = (int[])button.getTag();
-	int optid = tag[0];
-	int optval = tag[1];
-	for (int i = 0; i < shell_script_buttons[optid].length; i++)
-	    if (i != optval)
-		shell_script_buttons[optid][i].setChecked(false);
-	shell_script_options_val[optid] =
-	    shell_script_options_vals[optid][optval];
-    }
-
-    void on_click_shell_script_play()
-    {
-	String[] optval = shell_script_options_val;
-	File file = shell_script_file;
-	shell_script_tab_close();
-	shell_script_play(file, optval);
-    }
-
-    void on_click_shell_script_close()
-    {
-	shell_script_tab_close();
-	tab_host.setCurrentTabByTag("Browser");
-    }
-
-    void shell_script_tab_close()
-    {
-	shell_script_view.removeAllViews();
-	shell_script_tab_view.setVisibility(View.GONE);
-	shell_script_file = null;
-	shell_script_options_val = null;
-	shell_script_options_vals = null;
-    }
-
-    /*
      * Mist interface
      */
 
@@ -627,17 +491,6 @@ public class Binaural_player_GUI extends TabActivity
 	builder.setNeutralButton("Ok", null);
 	builder.setTitle("Binaural player");
 	builder.show();
-    }
-
-    Button create_button(ViewGroup parent, ViewGroup.LayoutParams params,
-	String text)
-    {
-	Button b = new Button(this);
-	b.setText(text);
-	b.setLayoutParams(params);
-	b.setOnClickListener(this);
-	parent.addView(b);
-	return b;
     }
 
     /*
@@ -664,28 +517,19 @@ public class Binaural_player_GUI extends TabActivity
 	return new String(b, 0, bp);
     }
 
-    String read_file(File file)
-	throws java.io.IOException
+    String read_file(Uri uri)
+	throws IOException
     {
-	return read_from_stream(new FileReader(file));
+	InputStream stream = getContentResolver().openInputStream(uri);
+	if(stream == null)
+	    throw new IOException("Unable to open selected file.");
+	try (InputStreamReader reader =
+	    new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+	    return read_from_stream(reader);
+	}
     }
 
     static void warn(String fmt, Object... args) {
 	android.util.Log.v("Binaural_player_GUI", String.format(fmt, args));
-    }
-}
-
-class Tab_content_wrapper implements TabHost.TabContentFactory {
-
-    View view;
-
-    Tab_content_wrapper(View v)
-    {
-	view = v;
-    }
-
-    public android.view.View createTabContent(String tag)
-    {
-	return view;
     }
 }
